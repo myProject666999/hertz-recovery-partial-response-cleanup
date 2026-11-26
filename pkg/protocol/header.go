@@ -958,6 +958,11 @@ func (h *ResponseHeader) SetNoDefaultDate(b bool) {
 	h.noDefaultDate = b
 }
 
+// NoDefaultDate returns whether the default Date header is suppressed.
+func (h *ResponseHeader) NoDefaultDate() bool {
+	return h.noDefaultDate
+}
+
 // SetServerBytes sets Server header value.
 func (h *ResponseHeader) SetServerBytes(server []byte) {
 	h.server = append(h.server[:0], server...)

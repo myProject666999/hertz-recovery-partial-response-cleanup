@@ -80,7 +80,13 @@ func (c *chunkedBodyWriter) WriteHeader() error {
 	if c.err = WriteHeader(&c.r.Header, c.w); c.err != nil {
 		return c.err
 	}
+	c.r.MarkHeaderWritten()
 	return nil
+}
+
+// HeaderWritten implements network.HeaderWrittenReporter.
+func (c *chunkedBodyWriter) HeaderWritten() bool {
+	return c.wroteHeader
 }
 
 func (c *chunkedBodyWriter) writeChunk(b []byte) error {

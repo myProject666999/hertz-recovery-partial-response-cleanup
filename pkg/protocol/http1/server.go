@@ -352,6 +352,12 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 		}
 
 		hijackHandler = ctx.GetHijackHandler()
+		connHijacked := ctx.Response.ConnHijacked()
+		if connHijacked {
+			// The connection has already been handed to user code through an
+			// ExtWriter/adaptor. Do not run a ctx.Hijack callback as well.
+			hijackHandler = nil
+		}
 		ctx.SetHijackHandler(nil)
 
 		connectionClose = connectionClose || ctx.Response.ConnectionClose()
@@ -370,8 +376,10 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 				internalStats.Record(ti, stats.WriteFinish, err)
 			})
 		}
-		if err = writeResponse(ctx, zw); err != nil {
-			return
+		if !connHijacked {
+			if err = writeResponse(ctx, zw); err != nil {
+				return
+			}
 		}
 
 		if s.EnableTrace {
@@ -387,9 +395,12 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 			zr.Release() //nolint:errcheck
 			zr = nil
 		}
-		// Flush the response.
-		if err = zw.Flush(); err != nil {
-			return
+		// Flush the response. A hijacked connection is owned by user code and
+		// must not be flushed by the HTTP1 loop.
+		if !connHijacked {
+			if err = zw.Flush(); err != nil {
+				return
+			}
 		}
 		if s.EnableTrace {
 			// write finished
@@ -404,6 +415,11 @@ func (s Server) Serve(c context.Context, conn network.Conn) (err error) {
 			if err != nil {
 				return
 			}
+		}
+
+		if connHijacked {
+			err = errHijacked
+			return
 		}
 
 		if hijackHandler != nil {

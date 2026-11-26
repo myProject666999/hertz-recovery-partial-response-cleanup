@@ -742,17 +742,36 @@ func printNode(node *node, level int) {
 	}
 }
 
+// recv keeps the historical single-argument signature for callers and tests
+// that invoke the engine recovery boundary directly.
 func (engine *Engine) recv(ctx *app.RequestContext) {
 	if rcv := recover(); rcv != nil {
-		engine.PanicHandler(context.Background(), ctx)
+		engine.handlePanic(context.Background(), ctx, rcv)
 	}
+}
+
+func (engine *Engine) recvWithContext(c context.Context, ctx *app.RequestContext) {
+	if rcv := recover(); rcv != nil {
+		engine.handlePanic(c, ctx, rcv)
+	}
+}
+
+func (engine *Engine) handlePanic(c context.Context, ctx *app.RequestContext, rcv interface{}) {
+	// Cancel a pre-registered ctx.Hijack callback before invoking the user
+	// PanicHandler. FinishPanicHandler then makes the response phase
+	// disposition durable even if PanicHandler only sets the status code.
+	phase, _ := app.PreparePanicHandler(ctx)
+	defer app.FinishPanicHandler(ctx, phase)
+
+	panicCtx := app.ContextWithPanicValue(c, rcv)
+	engine.PanicHandler(panicCtx, ctx)
 }
 
 // ServeHTTP makes the router implement the Handler interface.
 func (engine *Engine) ServeHTTP(c context.Context, ctx *app.RequestContext) {
 	ctx.SetBinder(engine.binder)
 	if engine.PanicHandler != nil {
-		defer engine.recv(ctx)
+		defer engine.recvWithContext(c, ctx)
 	}
 
 	rPath := string(ctx.Request.URI().Path())

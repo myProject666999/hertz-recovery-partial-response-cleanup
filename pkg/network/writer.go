@@ -114,3 +114,12 @@ type ExtWriter interface {
 	// Implementations must guarantee that Finalize is safe for multiple calls.
 	Finalize() error
 }
+
+// HeaderWrittenReporter is an optional interface implemented by ExtWriters
+// which know whether they have already serialized response headers.
+//
+// The framework first checks protocol.Response.HeaderWritten; this interface
+// allows custom writers to expose their state when they do not set that flag.
+type HeaderWrittenReporter interface {
+	HeaderWritten() bool
+}

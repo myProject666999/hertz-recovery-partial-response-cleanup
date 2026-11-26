@@ -89,13 +89,17 @@ func HertzHandler(h http.Handler) app.HandlerFunc {
 		// no need to copy anything from hertz Response
 		w := &httpResponseWriter{rc: rc}
 
+		// Keep ownership of a hijacked connection in user code even when the
+		// http.Handler panics after Hijack. Waiting here delays panic unwinding
+		// until user code closes the connection; otherwise Hertz could close
+		// and reuse it while the hijacked protocol is still running.
+		defer func() {
+			if w.hijacked != nil {
+				<-w.hijacked
+			}
+		}()
+
 		h.ServeHTTP(w, req)
-		if w.hijacked != nil {
-			// wait for hijacked conn to close before returning,
-			// otherwise either hertz will close the conn
-			// or netpoll may reuse the conn for next request.
-			<-w.hijacked
-		}
 	}
 }
 
@@ -165,6 +169,9 @@ func (p *httpResponseWriter) WriteHeader(statusCode int) {
 		// must be set for hertz request loop or it would write header and body after handler returns
 		r.HijackWriter(noopWriter{})
 		p.err = resp.WriteHeader(&r.Header, w)
+		if p.err == nil {
+			r.MarkHeaderWritten()
+		}
 	} else if r.Header.ContentLength() < 0 {
 		// For chunked encoding, write headers immediately
 		cw := resp.NewChunkedBodyWriter(r, w)
@@ -178,6 +185,9 @@ func (p *httpResponseWriter) WriteHeader(statusCode int) {
 		// you never know how much data would be written to response
 		r.HijackWriter(writer2writerExt(w))
 		p.err = resp.WriteHeader(&r.Header, w)
+		if p.err == nil {
+			r.MarkHeaderWritten()
+		}
 	}
 }
 
@@ -218,6 +228,7 @@ func (p *httpResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	// * hertz won't reuse the conn
 	// * hertz won't write any extra bytes to underlying conn
 	p.rc.Response.Header.SetConnectionClose(true)
+	p.rc.Response.MarkConnHijacked()
 	p.rc.Response.HijackWriter(noopHijackWriter{})
 
 	return conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)), nil

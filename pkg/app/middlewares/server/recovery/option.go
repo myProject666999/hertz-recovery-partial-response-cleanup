@@ -21,7 +21,6 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/hlog"
-	"github.com/cloudwego/hertz/pkg/protocol/consts"
 )
 
 type (
@@ -33,8 +32,8 @@ type (
 )
 
 func defaultRecoveryHandler(c context.Context, ctx *app.RequestContext, err interface{}, stack []byte) {
-	hlog.SystemLogger().CtxErrorf(c, "[Recovery] err=%v\nstack=%s", err, stack)
-	ctx.AbortWithStatus(consts.StatusInternalServerError)
+	phase := app.DefaultPanicResponse(ctx)
+	hlog.SystemLogger().CtxErrorf(c, "[Recovery] panic recovered, stage=%s, err=%v\nstack=%s", phase, err, stack)
 }
 
 func newOptions(opts ...Option) *options {

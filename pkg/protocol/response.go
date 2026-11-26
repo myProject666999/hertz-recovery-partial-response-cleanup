@@ -101,6 +101,42 @@ type Response struct {
 
 	// If set a hijackWriter, hertz will skip the default header/body writer process.
 	hijackWriter network.ExtWriter
+
+	// headerWritten is set by response header writers once the header has been
+	// serialized into the underlying connection writer. It describes the
+	// lifecycle of the response and is not copied by CopyTo.
+	headerWritten bool
+
+	// connHijacked is set when the underlying network connection has been
+	// handed to user code (for example through the net/http adaptor).
+	connHijacked bool
+}
+
+// ResponsePhase describes how much of a response has already been produced.
+type ResponsePhase uint8
+
+const (
+	// ResponsePhasePending means that no response header has been written.
+	ResponsePhasePending ResponsePhase = iota
+	// ResponsePhaseHeaderWritten means that the response header has been
+	// written through the connection writer, but the connection has not been
+	// hijacked.
+	ResponsePhaseHeaderWritten
+	// ResponsePhaseConnHijacked means that the connection has been handed to
+	// user code and the framework must not write to it anymore.
+	ResponsePhaseConnHijacked
+)
+
+// String returns a stable, human-readable name for the response phase.
+func (p ResponsePhase) String() string {
+	switch p {
+	case ResponsePhaseHeaderWritten:
+		return "response_header_written"
+	case ResponsePhaseConnHijacked:
+		return "connection_hijacked"
+	default:
+		return "response_pending"
+	}
 }
 
 func (resp *Response) GetHijackWriter() network.ExtWriter {
@@ -109,6 +145,75 @@ func (resp *Response) GetHijackWriter() network.ExtWriter {
 
 func (resp *Response) HijackWriter(writer network.ExtWriter) {
 	resp.hijackWriter = writer
+}
+
+// MarkHeaderWritten records that the response header has been written.
+//
+// It is intended for response writer implementations and framework code.
+func (resp *Response) MarkHeaderWritten() {
+	resp.headerWritten = true
+}
+
+// HeaderWritten reports whether a built-in response writer has recorded that
+// the response header was written. Custom ExtWriter implementations which do
+// not call MarkHeaderWritten can still implement HeaderWrittenReporter.
+func (resp *Response) HeaderWritten() bool {
+	return resp.headerWritten
+}
+
+// MarkConnHijacked records that the underlying connection has been handed over.
+func (resp *Response) MarkConnHijacked() {
+	resp.connHijacked = true
+}
+
+// ConnHijacked reports whether the connection has been handed to user code.
+func (resp *Response) ConnHijacked() bool {
+	return resp.connHijacked
+}
+
+// AbortExtWriterFinalize replaces the current ExtWriter with a wrapper which
+// flushes buffered bytes but does not call the original writer's Finalize.
+//
+// Recovery uses it after a panic once response headers have already been sent.
+// This prevents chunked writers from appending the normal zero-length chunk
+// while still flushing the partial response.
+func (resp *Response) AbortExtWriterFinalize() {
+	if resp.hijackWriter == nil {
+		return
+	}
+	if _, ok := resp.hijackWriter.(*abortedExtWriter); ok {
+		return
+	}
+	resp.hijackWriter = &abortedExtWriter{next: resp.hijackWriter}
+}
+
+type abortedExtWriter struct {
+	next network.ExtWriter
+}
+
+func (w *abortedExtWriter) Write(p []byte) (int, error) {
+	return w.next.Write(p)
+}
+
+func (w *abortedExtWriter) Flush() error {
+	return w.next.Flush()
+}
+
+// Finalize intentionally skips the wrapped writer's terminal marker. It only
+// flushes bytes which were already produced before the panic.
+func (w *abortedExtWriter) Finalize() error {
+	return w.next.Flush()
+}
+
+// HeaderWritten reports that the aborted response had already committed its
+// header when the wrapper was installed.
+func (w *abortedExtWriter) HeaderWritten() bool {
+	return true
+}
+
+// Unwrap returns the wrapped writer.
+func (w *abortedExtWriter) Unwrap() network.ExtWriter {
+	return w.next
 }
 
 type responseBodyWriter struct {
@@ -285,6 +390,29 @@ func (resp *Response) Reset() {
 	resp.laddr = nil
 	resp.ImmediateHeaderFlush = false
 	resp.hijackWriter = nil
+	resp.headerWritten = false
+	resp.connHijacked = false
+}
+
+// ResetForRecovery clears handler-owned response data while retaining the
+// response header settings installed by the HTTP server before invoking the
+// handler chain: Server, default header switches and name normalization.
+//
+// The committed/hijacked lifecycle flags are reset because the caller uses
+// this only while no response header has been written.
+func (resp *Response) ResetForRecovery() {
+	server := append([]byte(nil), resp.Header.server...)
+	noDefaultContentType := resp.Header.noDefaultContentType
+	noDefaultDate := resp.Header.noDefaultDate
+	disableNormalizing := resp.Header.disableNormalizing
+
+	resp.Reset()
+
+	resp.Header.server = server
+	resp.Header.noDefaultContentType = noDefaultContentType
+	resp.Header.noDefaultDate = noDefaultDate
+	resp.Header.disableNormalizing = disableNormalizing
+	resp.Header.Trailer().disableNormalizing = disableNormalizing
 }
 
 func (resp *Response) resetSkipHeader() {

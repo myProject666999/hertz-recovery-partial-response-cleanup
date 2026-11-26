@@ -276,6 +276,7 @@ func Write(resp *protocol.Response, w network.Writer) error {
 	if err != nil {
 		return err
 	}
+	resp.MarkHeaderWritten()
 	resp.Header.SetHeaderLength(len(header))
 	// Write body
 	if sendBody && bodyLen > 0 {
@@ -307,25 +308,31 @@ func writeBodyStream(resp *protocol.Response, w network.Writer, sendBody bool) (
 		}
 	}
 	if contentLength >= 0 {
-		if err = WriteHeader(&resp.Header, w); err == nil && sendBody {
-			if resp.ImmediateHeaderFlush {
-				err = w.Flush()
-			}
-			if err == nil {
-				err = ext.WriteBodyFixedSize(w, resp.BodyStream(), int64(contentLength))
+		if err = WriteHeader(&resp.Header, w); err == nil {
+			resp.MarkHeaderWritten()
+			if sendBody {
+				if resp.ImmediateHeaderFlush {
+					err = w.Flush()
+				}
+				if err == nil {
+					err = ext.WriteBodyFixedSize(w, resp.BodyStream(), int64(contentLength))
+				}
 			}
 		}
 	} else {
 		resp.Header.SetContentLength(-1)
-		if err = WriteHeader(&resp.Header, w); err == nil && sendBody {
-			if resp.ImmediateHeaderFlush {
-				err = w.Flush()
-			}
-			if err == nil {
-				err = ext.WriteBodyChunked(w, resp.BodyStream())
-			}
-			if err == nil {
-				err = ext.WriteTrailer(resp.Header.Trailer(), w)
+		if err = WriteHeader(&resp.Header, w); err == nil {
+			resp.MarkHeaderWritten()
+			if sendBody {
+				if resp.ImmediateHeaderFlush {
+					err = w.Flush()
+				}
+				if err == nil {
+					err = ext.WriteBodyChunked(w, resp.BodyStream())
+				}
+				if err == nil {
+					err = ext.WriteTrailer(resp.Header.Trailer(), w)
+				}
 			}
 		}
 	}
